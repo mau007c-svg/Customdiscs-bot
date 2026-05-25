@@ -76,16 +76,27 @@ async def got_name(message: types.Message, state: FSMContext):
         "Для конвертации MP3 → OGG: [convertio.co](https://convertio.co/ru/mp3-ogg/)",
         parse_mode="Markdown"
     )
-
-# ── Получаем файл ─────────────────────────────────────────────────────
-
-@dp.message(UploadState.waiting_file, F.document)
+    
+# ── Получаем файл (документ, аудио или голосовое) ─────────────────────
+@dp.message(UploadState.waiting_file, F.document | F.audio | F.voice)
 async def got_file(message: types.Message, state: FSMContext):
-    doc = message.document
-    if not doc.file_name.lower().endswith(".ogg"):
-        await message.answer("❌ Нужен файл в формате .ogg!\n\nКонвертируй на [convertio.co](https://convertio.co/ru/mp3-ogg/)", parse_mode="Markdown")
-        return
-    if doc.file_size > 15 * 1024 * 1024:
+    # Определяем, какой тип файла пришел, и берем file_id
+    if message.document:
+        if not message.document.file_name.lower().endswith(".ogg"):
+            await message.answer("❌ Нужен файл в формате .ogg!\n\nКонвертируй на [convertio.co](https://convertio.co/ru/mp3-ogg/)", parse_mode="Markdown")
+            return
+        file_id = message.document.file_id
+        file_size = message.document.file_size
+    elif message.audio:
+        # Аудио часто бывает в mp3, но Telegram иногда разрешает и ogg как audio
+        file_id = message.audio.file_id
+        file_size = message.audio.file_size
+    elif message.voice:
+        # Голосовые сообщения в Telegram ВСЕГДА в формате .ogg (Opus)
+        file_id = message.voice.file_id
+        file_size = message.voice.file_size
+
+    if file_size > 15 * 1024 * 1024:
         await message.answer("❌ Файл слишком большой (макс. 15 МБ).")
         return
 
@@ -94,11 +105,11 @@ async def got_file(message: types.Message, state: FSMContext):
     disc_name = data.get("disc_name")
     await state.clear()
 
-    msg = await message.answer("⏳ Загружаю файл на сервер...")
+    msg = await message.answer("⏳ Обрабатываю и загружаю...")
 
     try:
         # Скачиваем файл из Telegram
-        file = await bot.get_file(doc.file_id)
+        file = await bot.get_file(file_id)
         file_url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file.file_path}"
 
         async with aiohttp.ClientSession() as session:
@@ -110,6 +121,7 @@ async def got_file(message: types.Message, state: FSMContext):
         # Безопасное имя файла
         import re
         safe_name = re.sub(r'[^a-zA-Z0-9_]', '_', disc_name).lower()
+        # Сохраняем всегда с расширением .ogg
         ogg_path  = f"uploads/{mc_token}_{safe_name}.ogg"
         json_path = f"uploads/{mc_token}_{safe_name}.json"
 
@@ -120,7 +132,7 @@ async def got_file(message: types.Message, state: FSMContext):
                 "Content-Type": "application/json"
             }
 
-            # Загружаем OGG
+            # Загружаем OGG (или голосовое, которое и так ogg)
             await github_put(session, headers, ogg_path, file_b64,
                              f"Upload disc: {disc_name}")
 
